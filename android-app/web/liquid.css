@@ -57,7 +57,7 @@ input, textarea { user-select: text; }
 .bg-obsidian, .bg-panel { background-color: rgba(3, 14, 20, .34) !important; }
 [class*="bg-obsidian/"] { background-color: rgba(3, 14, 20, .28) !important; }
 #login-screen { background: #07131a radial-gradient(90vmax 60vmax at 8% -5%, rgba(23, 156, 150, .62), transparent 62%) !important; }
-#login-screen input { min-height: 50px; border-radius: 16px; border: 1px solid transparent; }
+#login-screen input { min-height: 50px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, .22); background-color: rgba(255, 255, 255, .1) !important; }
 #login-screen button { min-height: 50px; border-radius: 999px; font-size: 16px; }
 #splash-screen, #pin-screen { background: transparent !important; backdrop-filter: none; }
 
