@@ -195,6 +195,20 @@
     </div>
   </div>
 
+  <!-- Inicio de sesión: protege los datos de la nube. Se pide una sola vez por dispositivo -->
+  <div id="login-screen" class="hidden fixed inset-0 z-[95] bg-obsidian flex flex-col items-center justify-center p-6">
+    <form onsubmit="handleCloudLogin(event)" class="w-full max-w-xs space-y-3">
+      <h2 class="text-xl font-bold text-white text-center">Inicia sesión</h2>
+      <p class="text-sm text-gray-400 text-center">Solo la primera vez en este dispositivo.</p>
+      <label class="block text-sm text-gray-300" for="login-email">Correo</label>
+      <input id="login-email" type="email" required autocomplete="username" class="w-full bg-panel border border-white/15 rounded-xl px-3 py-3 text-base text-white" />
+      <label class="block text-sm text-gray-300" for="login-password">Contraseña</label>
+      <input id="login-password" type="password" required autocomplete="current-password" class="w-full bg-panel border border-white/15 rounded-xl px-3 py-3 text-base text-white" />
+      <p id="login-error" role="alert" class="text-sm text-neonMagenta"></p>
+      <button id="login-submit" type="submit" class="w-full py-3 rounded-xl bg-neonCyan text-obsidian text-sm font-extrabold">Entrar</button>
+    </form>
+  </div>
+
   <!-- ===================================================================== -->
   <!-- 2. PANTALLA DE BLOQUEO POR PIN DE 4 DÍGITOS                           -->
   <!-- ===================================================================== -->
@@ -807,6 +821,13 @@
           </button>
         </div>
 
+        <!-- Cuenta -->
+        <div class="glass-panel rounded-2xl p-4 border border-white/10 space-y-2.5">
+          <h3 class="text-sm font-extrabold text-white">Cuenta</h3>
+          <p id="account-email" class="text-xs text-gray-400"></p>
+          <button onclick="handleCloudLogout()" class="w-full py-2.5 px-4 rounded-xl bg-white/5 border border-white/15 text-gray-200 font-mono text-xs font-bold transition">Cerrar sesión en este dispositivo</button>
+        </div>
+
         <!-- Zona de Restablecimiento Completo (Borrar Todo para Empezar Limpio) -->
         <div class="glass-panel rounded-2xl p-4 border border-neonMagenta/40 bg-neonMagenta/5 space-y-3">
           <div>
@@ -1322,6 +1343,7 @@
   <!-- ===================================================================== -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import {
       getFirestore,
       collection,
@@ -1346,6 +1368,22 @@
 
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
+    const auth = getAuth(app);
+
+    window.cloudLogin = (email, password) => signInWithEmailAndPassword(auth, email, password);
+    window.cloudLogout = () => signOut(auth);
+
+    // La sincronización solo arranca con una sesión válida.
+    window.initCloudSync = function() {
+      let started = false;
+      onAuthStateChanged(auth, (user) => {
+        window.onCloudSession(user ? user.email : null);
+        if (user && !started) {
+          started = true;
+          startCloudSync();
+        }
+      });
+    };
 
     window.cloudSaveDoc = async function(colName, docId, data) {
       try {
@@ -1380,7 +1418,7 @@
       }
     };
 
-    window.initCloudSync = async function() {
+    async function startCloudSync() {
       const dot = document.getElementById('cloud-dot');
       const statusText = document.getElementById('cloud-status-text');
 
@@ -1452,7 +1490,7 @@
         if (dot) dot.className = 'w-2 h-2 rounded-full bg-neonAmber shrink-0';
         if (statusText) statusText.textContent = 'RESPALDO LOCAL ACTIVO';
       }
-    };
+    }
   </script>
 
   <script>
@@ -1521,6 +1559,19 @@
       return '$ ' + num.toLocaleString('es-CO', { maximumFractionDigits: 0 });
     }
 
+    // Las fechas se guardan en UTC; aquí pasan a la hora del celular ("AAAA-MM-DD HH:MM").
+    // Sin esto, en Colombia todo lo registrado después de las 7 p. m. contaba para el día siguiente.
+    function localDateTime(value) {
+      const d = new Date(value);
+      if (!value || isNaN(d)) return '';
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    function localDay(value) {
+      return localDateTime(value).slice(0, 10);
+    }
+
     function showToast(msg, color = 'neonCyan') {
       const container = document.getElementById('toast-container');
       if (!container) return;
@@ -1544,6 +1595,51 @@
     // =========================================================================
     // SPLASH SCREEN (3 SEGUNDOS) + PANTALLA DE PIN
     // =========================================================================
+    window.onCloudSession = function(email) {
+      document.getElementById('login-screen').classList.toggle('hidden', !!email);
+      document.getElementById('account-email').textContent = email || '';
+    };
+
+    const LOGIN_ERRORS = {
+      'auth/invalid-credential': 'Correo o contraseña incorrectos.',
+      'auth/invalid-email': 'Ese correo no es válido.',
+      'auth/user-disabled': 'Esta cuenta está desactivada.',
+      'auth/too-many-requests': 'Demasiados intentos. Espera unos minutos.',
+      'auth/network-request-failed': 'No hay conexión a internet.',
+      'auth/configuration-not-found': 'Falta activar el acceso por correo en Firebase.',
+      'auth/operation-not-allowed': 'Falta activar el acceso por correo en Firebase.'
+    };
+
+    async function handleCloudLogin(e) {
+      e.preventDefault();
+      const btn = document.getElementById('login-submit');
+      const error = document.getElementById('login-error');
+      error.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Entrando…';
+      try {
+        await window.cloudLogin(document.getElementById('login-email').value.trim(), document.getElementById('login-password').value);
+        document.getElementById('login-password').value = '';
+      } catch (err) {
+        error.textContent = LOGIN_ERRORS[err && err.code] || 'No se pudo entrar. Intenta de nuevo.';
+      }
+      btn.disabled = false;
+      btn.textContent = 'Entrar';
+    }
+
+    async function handleCloudLogout() {
+      try {
+        await window.cloudLogout();
+      } catch (err) {
+        showToast(err && err.message === 'pending' ? 'Conéctate a internet: hay cambios sin subir' : 'No se pudo cerrar la sesión', 'neonAmber');
+        return;
+      }
+      // Los datos del negocio no se quedan en un dispositivo sin sesión.
+      window.saveLocalBackup = function() {};
+      localStorage.removeItem(STORAGE_KEY);
+      location.reload();
+    }
+
     let currentPinInput = '';
 
     function startSplashSequence() {
@@ -2076,13 +2172,13 @@
       let totalExpenses = 0;
       let todayIncome = 0;
       let todayCount = 0;
-      const todayStr = new Date().toISOString().slice(0, 10);
+      const todayStr = localDay(new Date());
 
       movs.forEach((m) => {
         const amt = Number(m.amount) || 0;
         if (m.type === 'sale') {
           totalSales += amt;
-          if ((m.date || '').slice(0, 10) === todayStr) {
+          if (localDay(m.date) === todayStr) {
             todayIncome += amt;
             todayCount += 1;
           }
@@ -2131,12 +2227,12 @@
         for (let i = 6; i >= 0; i--) {
           const d = new Date();
           d.setDate(d.getDate() - i);
-          const key = d.toISOString().slice(0, 10);
+          const key = localDay(d);
           const label = d.toLocaleDateString('es-CO', { weekday: 'short' }).slice(0, 3);
           let inc = 0;
           let exp = 0;
           movs.forEach((m) => {
-            if ((m.date || '').slice(0, 10) === key) {
+            if (localDay(m.date) === key) {
               if (m.type === 'sale') inc += Number(m.amount) || 0;
               else exp += Number(m.amount) || 0;
             }
@@ -2170,7 +2266,7 @@
               <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-obsidian/70 border border-white/5 text-xs">
                 <div class="min-w-0">
                   <p class="font-semibold text-white truncate">${m.description || 'Movimiento'}</p>
-                  <p class="text-[10px] font-mono text-gray-500">${(m.date || '').replace('T', ' ').slice(0, 16)}</p>
+                  <p class="text-[10px] font-mono text-gray-500">${localDateTime(m.date)}</p>
                 </div>
                 <span class="font-mono font-bold shrink-0 ${isSale ? 'text-neonGreen' : 'text-neonMagenta'}">
                   ${isSale ? '+' : '-'}${formatCOP(m.amount)}
@@ -3681,11 +3777,11 @@
         const amt = Number(m.amount) || 0;
         if (m.type === 'sale') {
           totalSales += amt;
-          salesRows.push([m.date || '', m.description || '', amt]);
+          salesRows.push([localDateTime(m.date), m.description || '', amt]);
         } else {
           if (m.type === 'purchase') totalPurchases += amt;
           else totalExpenses += amt;
-          purchaseRows.push([m.date || '', m.description || '', m.type || 'expense', amt]);
+          purchaseRows.push([localDateTime(m.date), m.description || '', m.type || 'expense', amt]);
         }
       });
 
@@ -3718,7 +3814,7 @@
 
       const guideRows = [['Código Guía', 'Fecha', 'Transportadora', 'Modalidad', 'Destinatario', 'Teléfono', 'Ciudad', 'Dirección', 'Valor (COP)']];
       (window.appState.guides || []).forEach((g) => {
-        guideRows.push([g.code || '', g.date || '', g.carrier || '', g.paymentType || '', g.recipient || '', g.phone || '', g.city || '', g.address || '', Number(g.declared) || 0]);
+        guideRows.push([g.code || '', localDateTime(g.date), g.carrier || '', g.paymentType || '', g.recipient || '', g.phone || '', g.city || '', g.address || '', Number(g.declared) || 0]);
       });
 
       return {
@@ -3743,7 +3839,7 @@
         const ws = XLSX.utils.aoa_to_sheet(sheetsObj[sheetName]);
         XLSX.utils.book_append_sheet(wb, ws, sheetName);
       });
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = localDay(new Date());
       XLSX.writeFile(wb, `MorPhia3D_Reporte_${stamp}.xlsx`);
       showToast('Excel (.xlsx) descargado con 7 pestañas', 'neonGreen');
     }
@@ -3950,7 +4046,9 @@
       copy3DQuoteSummary,
       generateQuoteLetterPdfAndWhatsApp,
       convert3DQuoteToSale,
-      renderAll
+      renderAll,
+      handleCloudLogin,
+      handleCloudLogout
     });
 
     window.addEventListener('load', () => {

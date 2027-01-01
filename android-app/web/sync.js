@@ -1,12 +1,16 @@
 // Sincronización con Firestore preparada para trabajar sin conexión.
 // Mismas colecciones y funciones globales que usa index.html.
 import { initializeApp } from 'firebase/app';
+import { initializeAuth, indexedDBLocalPersistence, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import {
   initializeFirestore, persistentLocalCache, collection, doc, setDoc, deleteDoc,
   onSnapshot, getDocs, getDocFromServer,
+  waitForPendingWrites, terminate, clearIndexedDbPersistence,
 } from 'firebase/firestore';
 
-const db = initializeFirestore(initializeApp(window.MORPHIA_FIREBASE), { localCache: persistentLocalCache() });
+const app = initializeApp(window.MORPHIA_FIREBASE);
+const auth = initializeAuth(app, { persistence: indexedDBLocalPersistence });
+const db = initializeFirestore(app, { localCache: persistentLocalCache() });
 const COLLECTIONS = [
   ['morphia_products', 'products', 'name'],
   ['morphia_workshop_spools', 'workshopSpools', 'createdAt'],
@@ -20,7 +24,7 @@ const STATUS = {
   live: ['bg-neonGreen', 'Sincronizado'],
   wait: ['bg-neonAmber', 'Conectando…'],
   offline: ['bg-neonAmber', 'Sin conexión · se guarda en el celular'],
-  error: ['bg-neonMagenta', 'La nube rechazó la conexión'],
+  error: ['bg-neonMagenta', 'Esta cuenta no tiene permiso'],
 };
 let synced = false;
 function status(kind) {
@@ -64,7 +68,28 @@ async function seedConfig(ref) {
   } catch (e) { /* sin conexión: se intenta en el próximo inicio */ }
 }
 
-window.initCloudSync = async () => {
+window.cloudLogin = (email, password) => signInWithEmailAndPassword(auth, email, password);
+window.cloudLogout = async () => {
+  // Cerrar sesión borra la copia del celular: antes debe haberse subido todo.
+  await Promise.race([
+    waitForPendingWrites(db),
+    new Promise((_, no) => { setTimeout(() => no(new Error('pending')), 6000); }),
+  ]);
+  await signOut(auth);
+  await terminate(db);
+  await clearIndexedDbPersistence(db);
+  COLLECTIONS.forEach(([col]) => localStorage.removeItem('morphia_seen_' + col));
+};
+
+window.initCloudSync = () => {
+  let started = false;
+  onAuthStateChanged(auth, (user) => {
+    window.onCloudSession(user ? user.email : null);
+    if (user && !started) { started = true; startSync(); }
+  });
+};
+
+function startSync() {
   const cfg = doc(db, 'morphia_config', 'main');
   status(navigator.onLine ? 'wait' : 'offline');
   addEventListener('offline', () => status('offline'));
@@ -101,4 +126,4 @@ window.initCloudSync = async () => {
     }, (e) => { console.warn(e); status('error'); });
   }
   seedConfig(cfg);
-};
+}
